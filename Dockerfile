@@ -35,6 +35,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     dos2unix \
+    chromium \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user for security
@@ -47,7 +48,7 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 
 # Copy application code with ownership set explicitly during copy
 # This avoids the expensive "chown -R" layer later
-COPY --chown=appuser:appuser convert.py detect.py main.py start_services.sh ./
+COPY --chown=appuser:appuser convert.py detect.py main.py start_services.sh tm_canvas.py ./
 COPY --chown=appuser:appuser alpaca/ ./alpaca/
 COPY --chown=appuser:appuser templates/ ./templates/
 

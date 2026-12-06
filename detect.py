@@ -17,6 +17,8 @@ import numpy as np
 import paho.mqtt.client as mqtt
 import requests
 from PIL import Image, ImageOps
+from tm_canvas import preprocess_with_chromium
+
 from keras.models import load_model
 
 # Configure logging
@@ -300,10 +302,11 @@ class CloudDetector:
             logger.error(f"Failed to connect to MQTT broker: {e}")
             raise
 
-    def _load_image(self, image_url: str, max_retries: int = 3) -> tuple:
+    def _load_image(self, image_url: str, max_retries: int = 3, *, include_source=False) -> tuple:
         """Load image from URL or file with retry logic and strict timeouts.
 
-        Returns (image, sha1 hex digest of the raw bytes). The hash lets the
+        Returns (decoded image, SHA-1 hex digest) and appends the original
+        bytes when include_source is enabled. The hash lets the
         caller detect a source image that has stopped changing.
         """
         for attempt in range(max_retries):
@@ -326,7 +329,11 @@ class CloudDetector:
                         response.raise_for_status()
                         # Load into memory buffer to allow socket to close
                         data = response.content
-                return Image.open(io.BytesIO(data)).convert("RGB"), hashlib.sha1(data).hexdigest()
+                image = Image.open(io.BytesIO(data)).convert("RGB")
+                image_hash = hashlib.sha1(data).hexdigest()
+                if include_source:
+                    return image, image_hash, data
+                return image, image_hash
             except (requests.RequestException, IOError) as e:
                 if attempt == max_retries - 1:  # Last attempt
                     logger.error(f"Failed to load image from {image_url} after {max_retries} attempts: {e}")
@@ -352,11 +359,19 @@ class CloudDetector:
         
         try:
             # Load and preprocess image
-            image, image_hash = self._load_image(self.config.image_url)
-            preprocessed_image = self._preprocess_image(image)
-            
-            # Make prediction
+            image, image_hash, source = self._load_image(self.config.image_url, include_source=True)
+            preprocessed_image = preprocess_with_chromium(source)
+
+            # Score the same bytes and Keras weights through both preprocessing paths.
             prediction = self.model.predict(preprocessed_image, verbose=0)
+            baseline = self.model.predict(self._preprocess_image(image), verbose=0)
+            logger.info(
+                "Preprocessing comparison sha1=%s labels=%s pillow=%s chromium=%s",
+                image_hash,
+                [label.strip() for label in self.class_names],
+                baseline[0].tolist(),
+                prediction[0].tolist(),
+            )
             index = np.argmax(prediction)
             
             # FIX: Robust label parsing - handles "0 Clear" -> "Clear" format

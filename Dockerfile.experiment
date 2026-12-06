@@ -1,0 +1,9 @@
+ARG UPSTREAM_IMAGE=chvvkumar/simpleclouddetect@sha256:a69c0c68c35ce0438430bc01b003c73d9f3b8385ff3f0fb070644ef3b7cff825
+FROM ${UPSTREAM_IMAGE}
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends chromium \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --chown=appuser:appuser detect.py tm_canvas.py ./
+USER appuser
