@@ -47,7 +47,12 @@ def main():
     # Start HTTP Server
     logger.info(f"ASCOM Alpaca SafetyMonitor starting on port {port}")
     logger.info(f"Web UI: http://localhost:{port}/setup/v1/safetymonitor/0/setup")
-    serve(app, host='0.0.0.0', port=port, threads=32)
+    try:
+        serve(app, host='0.0.0.0', port=port, threads=32)
+    finally:
+        safety_monitor.stop_detection.set()
+        safety_monitor.detection_thread.join()
+        safety_monitor.cloud_detector.chromium.close()
 
 if __name__ == "__main__":
     main()

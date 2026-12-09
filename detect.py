@@ -17,7 +17,7 @@ import numpy as np
 import paho.mqtt.client as mqtt
 import requests
 from PIL import Image, ImageOps
-from tm_canvas import preprocess_with_chromium
+from tm_canvas import ChromiumPreprocessor
 
 from keras.models import load_model
 
@@ -232,6 +232,7 @@ class CloudDetector:
         self.config = config
         self.model = self._load_model()
         self.class_names = self._load_class_names()
+        self.chromium = ChromiumPreprocessor()
         self.session = requests.Session()  # Reuse HTTP connections
         # ha_discovery must exist before _setup_mqtt() because the on_connect
         # callback fires from the network thread and reads it.
@@ -360,7 +361,7 @@ class CloudDetector:
         try:
             # Load and preprocess image
             image, image_hash, source = self._load_image(self.config.image_url, include_source=True)
-            preprocessed_image = preprocess_with_chromium(source)
+            preprocessed_image = self.chromium(source)
 
             # Score the same bytes and Keras weights through both preprocessing paths.
             prediction = self.model.predict(preprocessed_image, verbose=0)
@@ -451,7 +452,10 @@ def main():
     try:
         config = Config.from_env()
         detector = CloudDetector(config)
-        detector.run_detection_loop()
+        try:
+            detector.run_detection_loop()
+        finally:
+            detector.chromium.close()
     except Exception as e:
         logger.error(f"Fatal error: {e}")
         raise

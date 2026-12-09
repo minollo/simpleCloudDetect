@@ -36,6 +36,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     dos2unix \
     chromium \
+    tini \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user for security
@@ -61,6 +62,8 @@ RUN dos2unix start_services.sh && \
 # Create configuration directory
 RUN mkdir -p /config && chown appuser:appuser /config
 
+RUN pip install --no-cache-dir playwright==1.65.3
+
 # Switch to non-root user
 USER appuser
 
@@ -72,4 +75,5 @@ HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
   CMD curl -f http://localhost:${ALPACA_PORT:-11111}/api/v1/safetymonitor/${ALPACA_DEVICE_NUMBER:-0}/connected || exit 1
 
 # Run the startup script to launch unified service
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["./start_services.sh"]

@@ -1,12 +1,14 @@
 """Chromium canvas preprocessing for the Teachable Machine comparison."""
 
 import base64
-import re
-import subprocess
-import tempfile
-from pathlib import Path
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 
 import numpy as np
+from playwright.sync_api import Error, sync_playwright
+
+logger = logging.getLogger(__name__)
 
 IMAGE_SIZE = 224
 
@@ -39,28 +41,60 @@ function capture(image) {
 """
 
 
-def preprocess_with_chromium(source: bytes) -> np.ndarray:
-    """Decode the original image in Chromium and return a batched RGB tensor."""
-    html = HTML.replace("IMAGE_BYTES", base64.b64encode(source).decode("ascii"))
-    with tempfile.TemporaryDirectory(prefix="scd-canvas-") as directory:
-        page = Path(directory) / "image.html"
-        page.write_text(html, encoding="utf-8")
-        # Chromium's nested sandbox is unavailable under Docker's default
-        # security profile. The experiment container runs as a non-root user.
-        result = subprocess.run(
-            [
-                "chromium", "--headless", "--no-sandbox", "--disable-dev-shm-usage",
-                "--disable-background-networking", "--no-first-run",
-                f"--user-data-dir={directory}/profile", "--dump-dom", page.as_uri(),
-            ],
-            capture_output=True, text=True, timeout=30, check=False,
-        )
-    if result.returncode:
-        raise RuntimeError(f"Chromium exited with {result.returncode}: {result.stderr[-1000:]}")
-    match = re.search(r'<pre id="result">([A-Za-z0-9+/=]+)</pre>', result.stdout)
-    if not match:
-        raise RuntimeError("Chromium did not return canvas pixels")
-    rgba = np.frombuffer(base64.b64decode(match[1]), dtype=np.uint8)
-    rgb = rgba.reshape(1, IMAGE_SIZE, IMAGE_SIZE, 4)[..., :3].astype(np.float32)
-    # Teachable Machine's browser capture divides by 127.
-    return rgb / np.float32(127) - np.float32(1)
+class ChromiumPreprocessor:
+    """Reuse one browser and page, owned by a single worker thread."""
+
+    def __init__(self):
+        # The initial detection and the background loop use different threads.
+        # Playwright's synchronous API must stay on the thread that started it.
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tm-canvas")
+        self._resources = ExitStack()
+        self._page = None
+
+    def __call__(self, source: bytes) -> np.ndarray:
+        return self._worker.submit(self._preprocess, source).result()
+
+    def _open(self):
+        with ExitStack() as resources:
+            playwright = resources.enter_context(sync_playwright())
+            browser = playwright.chromium.launch(
+                executable_path="/usr/bin/chromium",
+                args=["--disable-dev-shm-usage", "--disable-background-networking"],
+                timeout=30_000,
+            )
+            resources.callback(browser.close)
+            page = browser.new_page()
+            self._resources = resources.pop_all()
+            self._page = page
+        logger.info("Started Chromium preprocessing browser")
+
+    def _reset(self):
+        self._page = None
+        self._resources.close()
+
+    def close(self):
+        try:
+            self._worker.submit(self._reset).result()
+        finally:
+            self._worker.shutdown()
+
+    def _preprocess(self, source: bytes) -> np.ndarray:
+        html = HTML.replace("IMAGE_BYTES", base64.b64encode(source).decode("ascii"))
+        try:
+            if self._page is None:
+                self._open()
+            self._page.set_content(html, wait_until="load", timeout=30_000)
+            pixels = self._page.locator("#result").text_content(timeout=5_000)
+        except Error:
+            # Drop a crashed or timed-out browser so the next cycle starts fresh.
+            try:
+                self._reset()
+            except Error:
+                logger.exception("Could not close Chromium after preprocessing failed")
+            raise
+        if not pixels:
+            raise RuntimeError("Chromium did not return canvas pixels")
+        rgba = np.frombuffer(base64.b64decode(pixels), dtype=np.uint8)
+        rgb = rgba.reshape(1, IMAGE_SIZE, IMAGE_SIZE, 4)[..., :3].astype(np.float32)
+        # Teachable Machine's browser capture divides by 127.
+        return rgb / np.float32(127) - np.float32(1)

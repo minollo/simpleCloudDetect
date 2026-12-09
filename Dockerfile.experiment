@@ -2,8 +2,11 @@ ARG UPSTREAM_IMAGE=chvvkumar/simpleclouddetect@sha256:a69c0c68c35ce0438430bc01b0
 FROM ${UPSTREAM_IMAGE}
 
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends chromium \
+RUN apt-get update && apt-get install -y --no-install-recommends chromium tini \
     && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir playwright==1.65.3
 WORKDIR /app
-COPY --chown=appuser:appuser detect.py tm_canvas.py ./
+COPY --chown=appuser:appuser detect.py main.py tm_canvas.py ./
 USER appuser
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["./start_services.sh"]
