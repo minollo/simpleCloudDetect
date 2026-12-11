@@ -39,3 +39,6 @@ docs/superpowers/
 docs/reference/
 .claude/
 CLAUDE.md
+
+# Observatory-trained artifact, distributed inside the runtime image
+native384/sky.onnx

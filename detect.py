@@ -16,8 +16,9 @@ from typing import Optional
 import numpy as np
 import paho.mqtt.client as mqtt
 import requests
-from PIL import Image, ImageOps
-from keras.models import load_model
+from PIL import Image
+import onnxruntime as ort
+from native384.preprocess import prepare_frame
 
 # Configure logging
 logging.basicConfig(
@@ -71,8 +72,8 @@ class Config:
         
         return cls(
             image_url=os.environ['IMAGE_URL'],
-            model_path=os.getenv('MODEL_PATH', 'keras_model.h5'),
-            label_path=os.getenv('LABEL_PATH', 'labels.txt'),
+            model_path=os.getenv('MODEL_PATH', 'native384/sky.onnx'),
+            label_path=os.getenv('LABEL_PATH', 'native384/classes.txt'),
             broker=broker or None,
             port=int(os.getenv('MQTT_PORT') or '1883'),
             topic=os.getenv('MQTT_TOPIC') or None,
@@ -230,6 +231,9 @@ class CloudDetector:
         self.config = config
         self.model = self._load_model()
         self.class_names = self._load_class_names()
+        output_classes = self.model.get_outputs()[0].shape[-1]
+        if len(self.class_names) != output_classes:
+            raise ValueError(f"Model has {output_classes} outputs but labels file has {len(self.class_names)} entries")
         self.session = requests.Session()  # Reuse HTTP connections
         # ha_discovery must exist before _setup_mqtt() because the on_connect
         # callback fires from the network thread and reads it.
@@ -242,9 +246,11 @@ class CloudDetector:
             self.ha_discovery.publish_discovery_configs()
         
     def _load_model(self):
-        """Load and return the Keras model"""
+        """Load the five-class CPU inference session"""
         try:
-            return load_model(self.config.model_path, compile=False)
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 2
+            return ort.InferenceSession(self.config.model_path, options, providers=["CPUExecutionProvider"])
         except Exception as e:
             logger.error(f"Failed to load model from {self.config.model_path}: {e}")
             raise
@@ -336,11 +342,7 @@ class CloudDetector:
 
     def _preprocess_image(self, image: Image.Image) -> np.ndarray:
         """Preprocess image for model input"""
-        # Resize and normalize image
-        image = ImageOps.fit(image, (224, 224), Image.Resampling.LANCZOS)
-        image_array = np.asarray(image)
-        normalized_array = (image_array.astype(np.float32) / 127.5) - 1
-        return np.expand_dims(normalized_array, axis=0)
+        return np.asarray(prepare_frame(image))[None, ...]
 
     def detect(self, return_image: bool = False) -> dict:
         """Perform cloud detection on an image
@@ -356,7 +358,7 @@ class CloudDetector:
             preprocessed_image = self._preprocess_image(image)
             
             # Make prediction
-            prediction = self.model.predict(preprocessed_image, verbose=0)
+            prediction = self.model.run(["probabilities"], {"rgb": preprocessed_image})[0]
             index = np.argmax(prediction)
             
             # FIX: Robust label parsing - handles "0 Clear" -> "Clear" format

@@ -31,7 +31,7 @@ ERROR_UNSPECIFIED = 0x500      # 1280
 # Dynamically load cloud conditions from labels file
 def load_labels():
     """Load cloud condition labels from labels.txt file"""
-    label_path = os.environ.get('LABEL_PATH', 'labels.txt')
+    label_path = os.environ.get('LABEL_PATH', 'native384/classes.txt')
     try:
         if os.path.exists(label_path):
             with open(label_path, 'r') as f:
@@ -50,7 +50,7 @@ def load_labels():
     
     # Fallback to defaults if file missing or error
     logger.warning("Using fallback default cloud conditions")
-    return ['Clear', 'Mostly Cloudy', 'Overcast', 'Rain', 'Snow', 'Wisps of clouds']
+    return ['Clear', 'Wisps', 'Mostly Cloudy', 'Overcast', 'Rain']
 
 # Available cloud conditions from ML model (loaded dynamically from labels.txt)
 ALL_CLOUD_CONDITIONS = load_labels()

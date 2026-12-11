@@ -1,3 +1,21 @@
+## Native 384 experiment
+
+This branch runs a five-class ONNX model on CPU. Its Pillow preprocessing matches the December training set: centered square, 384 × 384, Lanczos, RGB. The network accepts NHWC uint8 pixels and includes normalization. It returns probabilities in the order Clear, Wisps, Mostly Cloudy, Overcast, Rain. Snow has no output in this model.
+
+The Linux test image bundles the model and labels. Use a separate config directory for side-by-side testing. For bridge networking, publish a different host port such as `11112:11111`. The original Keras model and labels mounts are unnecessary. The upstream instructions below describe the original release.
+
+To train from a December-style manifest using Python 3.11:
+
+```sh
+pip install -r native384/requirements-training.txt
+python native384/train.py /path/to/dataset native384/sky.onnx
+docker build -t simpleclouddetect:native384 .
+```
+
+The training script uses a pretrained MobileNetV3-Small encoder, a five-class classifier, and December's stored teacher probabilities. It selects training duration on held-out December date folders and refits using all retained frames. The trained observatory weights are distributed in the image. You can extract them with `docker cp` from `/app/native384/sky.onnx` in a created container.
+
+---
+
 <div align="center">
 
 ## ☁️ SimpleCloudDetect
