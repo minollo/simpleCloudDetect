@@ -1,6 +1,5 @@
-"""Train a 384px five-class student from the Chromium-labelled PNG manifest."""
+"""Train a 384px five-class student from the current class folders."""
 import argparse
-import csv
 import copy
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -11,7 +10,8 @@ import torch
 from torch import nn
 from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
 
-CLASSES = ["Clear", "Wisps", "Mostly Cloudy", "Overcast", "Rain"]
+from preprocess import prepare_frame
+from training_data import CLASSES, training_rows
 SEED = 384
 
 
@@ -40,11 +40,11 @@ class Encoder(nn.Module):
         return self.late(*self.early(rgb))
 
 
-def read_png(path):
+def read_frame(path):
     with Image.open(path) as image:
-        if image.size != (384, 384) or image.mode != "RGB":
-            raise ValueError(f"Expected 384px RGB PNG: {path}")
-        return np.array(image)
+        if image.mode == "RGB" and image.size == (384, 384):
+            return np.array(image)
+        return np.array(prepare_frame(image))
 
 
 def fit_head(x, y, train, valid, epochs):
@@ -117,16 +117,17 @@ def main():
     args = parser.parse_args()
     torch.manual_seed(SEED)
     torch.set_num_threads(4)
-    with (args.dataset / "manifest.csv").open() as f:
-        rows = list(csv.DictReader(f))
-    assert all(r["chromium_class"] in CLASSES for r in rows)
+    rows = training_rows(args.dataset)
+    holdout = torch.tensor([date in {"20261203", "20261208"} for _, _, date in rows], dtype=torch.bool)
+    if not holdout.any() or holdout.all():
+        raise ValueError("The date split requires both holdout and training frames")
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     encoder = Encoder().eval().to(device)
     parts, maps, summaries = [], [], []
     with ThreadPoolExecutor(6) as pool, torch.inference_mode():
         for start in range(0, len(rows), 32):
-            files = [args.dataset/r["training_path"] for r in rows[start:start+32]]
-            rgb = torch.from_numpy(np.stack(list(pool.map(read_png, files))))
+            files = [path for path, _, _ in rows[start:start+32]]
+            rgb = torch.from_numpy(np.stack(list(pool.map(read_frame, files))))
             early_map, summary = encoder.early(rgb.to(device))
             parts.append(encoder.late(early_map, summary).cpu())
             maps.append(early_map.cpu().half())
@@ -135,9 +136,8 @@ def main():
                 print("Encoded", start, "/", len(rows), flush=True)
     x = torch.cat(parts)
     maps, summaries = torch.cat(maps), torch.cat(summaries)
-    y = torch.tensor([[float(r["chromium_"+c.lower().replace(" ", "_")+"_prob"]) for c in CLASSES] for r in rows])
+    y = torch.tensor([target for _, target, _ in rows])
     y = y / y.sum(dim=1, keepdim=True)
-    holdout = torch.tensor([r["relative_path"][:8] in {"20261203", "20261208"} for r in rows])
     _, epochs = fit_head(x, y, torch.where(~holdout)[0], torch.where(holdout)[0], 40)
     train, valid = torch.where(~holdout)[0], torch.where(holdout)[0]
     warm_head, _ = fit_head(x, y, train, None, epochs)
