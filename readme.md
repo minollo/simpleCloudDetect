@@ -1,8 +1,10 @@
 ## Native 384 experiment
 
-This branch runs a five-class ONNX model on CPU. Its Pillow preprocessing matches the December training set: centered square, 384 × 384, Lanczos, RGB. The network accepts NHWC uint8 pixels and includes normalization. It returns probabilities in the order Clear, Wisps, Mostly Cloudy, Overcast, Rain. Snow has no output in this model.
+This branch runs a five-class ONNX model on CPU. The Amber training and inference paths use the same square crop, shifted 72 source pixels left of frame center and resized to 384 × 384 RGB with Lanczos. On 2712 × 1538 camera frames the crop spans x = 515 through 2052. On narrow inputs it stops at the left edge. The network accepts NHWC uint8 pixels and includes normalization. It returns probabilities in the order Clear, Wisps, Mostly Cloudy, Overcast, Rain. Snow has no output in this model.
 
 The Linux test image bundles the model and labels. Use a separate config directory for side-by-side testing. For bridge networking, publish a different host port such as `11112:11111`. The original Keras model and labels mounts are unnecessary. The upstream instructions below describe the original release.
+
+Use original camera JPEGs or training PNGs generated from the original frames with this version of `native384/preprocess.py`. A previously centered 384 × 384 PNG lacks the left-side pixels needed for the shifted crop.
 
 To train from a December-style manifest using Python 3.11:
 
