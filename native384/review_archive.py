@@ -1,4 +1,4 @@
-"""Score new archived camera uploads in both deployment images. Safe to rerun."""
+"""Queue new camera frames when native confidence is below 90%. Safe to rerun."""
 import argparse
 import fcntl
 import hashlib
@@ -14,6 +14,7 @@ from pathlib import Path
 
 CAMERA = re.compile(r"image_ccd\d+_(\d{8}_\d{6})\.jpg$", re.I)
 BATCH = 32
+REVIEW_THRESHOLD = 0.90
 
 
 def scan_hours(root, since):
@@ -24,17 +25,13 @@ def scan_hours(root, since):
                 yield from sorted((day / period).glob("[0-9][0-9]"))
 
 
-def run_model(kind, image, batch, teacher):
+def run_model(image, batch):
     worker = Path(__file__).with_name("review_score.py").resolve()
     cmd = ["docker", "run", "--rm", "--init", "--network", "none", "--platform", "linux/amd64",
            "-e", "IMAGE_URL=unused", "-e", "DETECT_INTERVAL=60", "-e", "PYTHONPATH=/app",
-           "-e", "TF_NUM_INTRAOP_THREADS=2", "-e", "TF_NUM_INTEROP_THREADS=1",
            "-v", f"{worker}:/review_score.py:ro", "-v", f"{batch}:/batch"]
-    if kind == "chromium":
-        for name in ("keras_model.h5", "labels.txt"):
-            cmd.extend(["-v", f"{teacher / name}:/app/{name}:ro"])
-    subprocess.run(cmd + [image, "python", "/review_score.py", kind], check=True, timeout=600)
-    return json.loads((batch / f"{kind}.json").read_text())
+    subprocess.run(cmd + [image, "python", "/review_score.py"], check=True, timeout=600)
+    return json.loads((batch / "native.json").read_text())
 
 
 def publish(db, review):
@@ -47,7 +44,7 @@ def publish(db, review):
             db.execute("UPDATE frames SET published=1 WHERE path=?", (path,))
 
 
-def score(paths, args, images, db):
+def score(paths, args, image, db):
     with tempfile.TemporaryDirectory(prefix=".batch-", dir=args.scratch) as tmp:
         batch = Path(tmp)
         batch.chmod(0o777)  # writable by the unprivileged container user
@@ -65,24 +62,27 @@ def score(paths, args, images, db):
                 print(f"Retrying {path} next scan: {exc}", flush=True)
         if not frames:
             return
-        runs = {kind: run_model(kind, image, batch, args.teacher) for kind, image in images.items()}
+        run = run_model(image, batch)
         for key, (path, digest) in frames.items():
-            if any(key not in run["results"] for run in runs.values()):
+            if key not in run["results"]:
                 print(f"Retrying unscored frame {path}", flush=True)
                 continue
             relative = str(path.relative_to(args.archive))
-            info = {"source": relative, "source_jpeg_sha256": digest}
-            winners = {}
-            for kind, run in runs.items():
-                scores = run["results"][key]
-                label = max(scores, key=scores.get)
-                winners[kind] = label
-                info[kind] = {"class": label, "scores": scores, "model_sha256": run["model_sha256"],
-                              "image_id": images[kind]}
+            scores = run["results"][key]
+            label = max(scores, key=scores.get)
+            confidence = scores[label]
+            info = {
+                "source": relative,
+                "source_jpeg_sha256": digest,
+                "review_threshold": REVIEW_THRESHOLD,
+                "native": {"class": label, "scores": scores,
+                           "model_sha256": run["model_sha256"], "image_id": image},
+            }
             name = None
-            if winners["native"] != winners["chromium"]:
-                tags = [f"{kind}-{label}-{info[kind]['scores'][label]:.1%}" for kind, label in winners.items()]
-                name = "__".join([path.stem, *tags]) + ".png"
+            if confidence < REVIEW_THRESHOLD:
+                # Truncate the display so borderline frames never show 90.00%.
+                percent = int(confidence * 10000) / 100
+                name = f"{path.stem}__native-{label}-{percent:.2f}%.png"
                 shutil.copyfile((batch / key).with_suffix(".png"), args.review / ".outbox" / name)
                 details = args.review / "Details" / (path.stem + ".json")
                 tmp_details = details.with_suffix(".tmp")
@@ -96,10 +96,9 @@ def score(paths, args, images, db):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("archive", "teacher", "scratch", "review"):
+    for key in ("archive", "scratch", "review"):
         parser.add_argument("--" + key, required=True, type=lambda s: Path(s).resolve())
     parser.add_argument("--since", required=True, help="First local capture timestamp, YYYYMMDD_HHMMSS")
-    parser.add_argument("--chromium", default="simpleclouddetect:headless-shell-bench")
     parser.add_argument("--native", default="simpleclouddetect:native384-amd64")
     args = parser.parse_args()
     for name in (".outbox", "Pending", "Details"):
@@ -112,8 +111,9 @@ def main():
         db.execute("CREATE INDEX IF NOT EXISTS unpublished ON frames(published) WHERE published=0")
         db.execute("CREATE TABLE IF NOT EXISTS scanned(hour TEXT PRIMARY KEY, mtime INTEGER)")
         publish(db, args.review)
-        images = {}
+        image = None
         incomplete = []
+        before = db.execute("SELECT COUNT(*),COUNT(png) FROM frames").fetchone()
         for hour in scan_hours(args.archive, args.since):
             stamp = hour.stat().st_mtime_ns
             rel = str(hour.relative_to(args.archive))
@@ -131,12 +131,12 @@ def main():
                     settled = False
                 else:
                     pending.append(path)
-            if pending and not images:
-                for kind in ("native", "chromium"):
-                    images[kind] = subprocess.check_output(
-                        ["docker", "image", "inspect", "--format", "{{.Id}}", getattr(args, kind)], text=True).strip()
+            if pending and image is None:
+                image = subprocess.check_output(
+                    ["docker", "image", "inspect", "--format", "{{.Id}}", args.native], text=True
+                ).strip()
             for start in range(0, len(pending), BATCH):
-                score(pending[start:start+BATCH], args, images, db)
+                score(pending[start:start+BATCH], args, image, db)
             missing = [p for p in pending if not db.execute(
                 "SELECT 1 FROM frames WHERE path=?", (str(p.relative_to(args.archive)),)
             ).fetchone()]
@@ -144,8 +144,8 @@ def main():
             if settled and not missing:
                 with db:
                     db.execute("INSERT OR REPLACE INTO scanned VALUES (?,?)", (rel, stamp))
-        total, mismatches = db.execute("SELECT COUNT(*),COUNT(png) FROM frames").fetchone()
-        print(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {total} compared, {mismatches} disagreements to date", flush=True)
+        total, queued = db.execute("SELECT COUNT(*),COUNT(png) FROM frames").fetchone()
+        print(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {total - before[0]} new frames scored, {queued - before[1]} queued below {REVIEW_THRESHOLD:.0%}", flush=True)
         if incomplete:
             raise SystemExit(f"{len(incomplete)} frame(s) pending retry, first: {incomplete[0]}")
 
