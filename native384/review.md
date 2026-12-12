@@ -4,7 +4,7 @@ The collector sends a frame to `Pending` when the highest native probability is 
 
 Move each PNG into the folder for the class you see. Keep its filename. Set aside ambiguous frames or genuine Snow outside the five training folders. Removing a PNG from Pending dismisses it. The collector remembers completed frames even after you move or delete a PNG.
 
-The trainer reads Clear, Wisps, Mostly Cloudy, Overcast and Rain. You can also move existing examples between folders, remove examples, or add a camera JPEG directly to a class. New and moved files use the folder's label at the next training run. Untouched December PNGs retain the original Chromium probability targets and date split.
+The trainer reads Clear, Wisps, Mostly Cloudy, Overcast and Rain. You can also move existing examples between folders, remove examples, or add a camera JPEG directly to a class. New and moved files use the folder's label at the next training run. Each receives five times the training weight of an untouched original PNG. Original PNGs retain their Chromium probability targets. The trainer selects epochs using unweighted validation loss on held-out dates.
 
 ## Collecting new frames
 
@@ -14,7 +14,7 @@ Run `review_archive.py` periodically on a Unix host with Python 3 and Docker. It
 python3 native384/review_archive.py \
   --archive /path/to/allsky/images --since 20261211_140000 \
   --scratch /path/to/docker-shared-scratch --review /path/to/review \
-  --native simpleclouddetect:native384-left72-20261212b-amd64
+  --native simpleclouddetect:native384-left72-20261212-5x-amd64
 ```
 
 Keep `scores.sqlite3` with the review folder. It records every successful score, including historical comparisons. Switching the image applies the new model to unprocessed frames. Failed frames remain eligible for retry.

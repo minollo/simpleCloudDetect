@@ -2,12 +2,26 @@
 import csv
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 CLASSES = [line.split(maxsplit=1)[1] for line in
            Path(__file__).with_name("classes.txt").read_text().splitlines()]
+MANUAL_WEIGHT = 5.0
+
+
+class TrainingSample(NamedTuple):
+    path: Path
+    target: list[float]
+    date: str
+    weight: float
 
 
 def training_rows(dataset):
+    """Retain the original three-column interface for dataset inspection scripts."""
+    return [(s.path, s.target, s.date) for s in training_samples(dataset)]
+
+
+def training_samples(dataset):
     with (dataset / "manifest.csv").open(newline="") as stream:
         original = list(csv.DictReader(stream))
     by_name = {Path(row["training_path"]).name: row for row in original}
@@ -25,13 +39,15 @@ def training_rows(dataset):
                 raise ValueError(f"Duplicate frame {key}: {samples[key][0]} and {path}")
             row = by_name.get(key + ".png")
             if row and path.relative_to(dataset).as_posix() == row["training_path"]:
+                weight = 1.0
                 target = [float(row["chromium_" + c.lower().replace(" ", "_") + "_prob"]) for c in CLASSES]
             else:
+                weight = MANUAL_WEIGHT
                 target = [float(c == label) for c in CLASSES]
             # Preserve the original observing-date split for relabelled frames.
             match = re.search(r"_(\d{8})_\d{6}$", key)
             date = row["relative_path"][:8] if row else (match[1] if match else "")
-            samples[key] = (path, target, date)
+            samples[key] = TrainingSample(path, target, date, weight)
 
     # Keep the original seeded training order for an unedited dataset.
     ordered = []

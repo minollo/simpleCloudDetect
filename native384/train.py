@@ -11,7 +11,8 @@ from torch import nn
 from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
 
 from preprocess import prepare_frame
-from training_data import CLASSES, training_rows
+from training_data import CLASSES, MANUAL_WEIGHT, training_samples
+
 SEED = 384
 
 
@@ -47,7 +48,12 @@ def read_frame(path):
         return np.array(prepare_frame(image))
 
 
-def fit_head(x, y, train, valid, epochs):
+def training_loss(logits, targets, weights):
+    losses = nn.functional.cross_entropy(logits, targets, reduction="none")
+    return (losses * weights).mean()
+
+
+def fit_head(x, y, weights, train, valid, epochs):
     torch.manual_seed(SEED)
     net = nn.Sequential(nn.Linear(x.shape[1], 192), nn.ReLU(), nn.Dropout(.25), nn.Linear(192, len(CLASSES)))
     optimizer = torch.optim.AdamW(net.parameters(), lr=.0007)
@@ -55,7 +61,7 @@ def fit_head(x, y, train, valid, epochs):
     for epoch in range(1, epochs+1):
         net.train()
         for ids in train[torch.randperm(len(train))].split(128):
-            loss = nn.functional.cross_entropy(net(x[ids]), y[ids])
+            loss = training_loss(net(x[ids]), y[ids], weights[ids])
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -72,7 +78,7 @@ def fit_head(x, y, train, valid, epochs):
     return net.eval(), best_epoch
 
 
-def tune(encoder, head, maps, summaries, targets, train, valid, device, epochs):
+def tune(encoder, head, maps, summaries, targets, weights, train, valid, device, epochs):
     torch.manual_seed(SEED)
     encoder = copy.deepcopy(encoder).to(device)
     head = copy.deepcopy(head).to(device)
@@ -96,7 +102,7 @@ def tune(encoder, head, maps, summaries, targets, train, valid, device, epochs):
     for epoch in range(1, epochs+1):
         head.train()
         for ids in train[torch.randperm(len(train))].split(48):
-            loss = nn.functional.cross_entropy(logits(ids), targets[ids].to(device))
+            loss = training_loss(logits(ids), targets[ids].to(device), weights[ids].to(device))
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -117,8 +123,11 @@ def main():
     args = parser.parse_args()
     torch.manual_seed(SEED)
     torch.set_num_threads(4)
-    rows = training_rows(args.dataset)
-    holdout = torch.tensor([date in {"20261203", "20261208"} for _, _, date in rows], dtype=torch.bool)
+    rows = training_samples(args.dataset)
+    weights = torch.tensor([row.weight for row in rows])
+    manual = int((weights == MANUAL_WEIGHT).sum())
+    print(f"Training set: {manual} manual at {MANUAL_WEIGHT:g}x, {len(rows) - manual} original at 1x", flush=True)
+    holdout = torch.tensor([row.date in {"20261203", "20261208"} for row in rows], dtype=torch.bool)
     if not holdout.any() or holdout.all():
         raise ValueError("The date split requires both holdout and training frames")
     device = "mps" if torch.backends.mps.is_available() else "cpu"
@@ -126,7 +135,7 @@ def main():
     parts, maps, summaries = [], [], []
     with ThreadPoolExecutor(6) as pool, torch.inference_mode():
         for start in range(0, len(rows), 32):
-            files = [path for path, _, _ in rows[start:start+32]]
+            files = [row.path for row in rows[start:start+32]]
             rgb = torch.from_numpy(np.stack(list(pool.map(read_frame, files))))
             early_map, summary = encoder.early(rgb.to(device))
             parts.append(encoder.late(early_map, summary).cpu())
@@ -136,15 +145,19 @@ def main():
                 print("Encoded", start, "/", len(rows), flush=True)
     x = torch.cat(parts)
     maps, summaries = torch.cat(maps), torch.cat(summaries)
-    y = torch.tensor([target for _, target, _ in rows])
+    y = torch.tensor([row.target for row in rows])
     y = y / y.sum(dim=1, keepdim=True)
-    _, epochs = fit_head(x, y, torch.where(~holdout)[0], torch.where(holdout)[0], 40)
     train, valid = torch.where(~holdout)[0], torch.where(holdout)[0]
-    warm_head, _ = fit_head(x, y, train, None, epochs)
-    _, _, tune_epochs = tune(encoder, warm_head, maps, summaries, y, train, valid, device, 6)
+    # Normalize once per training split so the ratio is independent of batch composition.
+    train_weights = weights / weights[train].mean()
+    _, epochs = fit_head(x, y, train_weights, train, valid, 40)
+    warm_head, _ = fit_head(x, y, train_weights, train, None, epochs)
+    _, _, tune_epochs = tune(encoder, warm_head, maps, summaries, y, train_weights, train, valid, device, 6)
     print(f"Selected {epochs} head epochs and {tune_epochs} fine-tune epochs using December only", flush=True)
-    head, _ = fit_head(x, y, torch.arange(len(rows)), None, epochs)
-    encoder, head, _ = tune(encoder, head, maps, summaries, y, torch.arange(len(rows)), None, device, tune_epochs)
+    all_ids = torch.arange(len(rows))
+    full_weights = weights / weights.mean()
+    head, _ = fit_head(x, y, full_weights, all_ids, None, epochs)
+    encoder, head, _ = tune(encoder, head, maps, summaries, y, full_weights, all_ids, None, device, tune_epochs)
     model = nn.Sequential(encoder.cpu(), head, nn.Softmax(dim=1)).eval()
     torch.onnx.export(model, torch.zeros(1,384,384,3,dtype=torch.uint8), args.output,
                       input_names=["rgb"], output_names=["probabilities"], opset_version=17,
