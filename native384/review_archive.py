@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack, closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -25,11 +26,14 @@ def scan_hours(root, since):
                 yield from sorted((day / period).glob("[0-9][0-9]"))
 
 
-def run_model(image, batch):
+def run_model(image, batch, model):
     worker = Path(__file__).with_name("review_score.py").resolve()
     cmd = ["docker", "run", "--rm", "--init", "--network", "none", "--platform", "linux/amd64",
            "-e", "IMAGE_URL=unused", "-e", "DETECT_INTERVAL=60", "-e", "PYTHONPATH=/app",
            "-v", f"{worker}:/review_score.py:ro", "-v", f"{batch}:/batch"]
+    if model is not None:
+        cmd.extend(["-e", "MODEL_PATH=/models/sky.onnx",
+                    "--mount", f"type=bind,src={model},dst=/models/sky.onnx,readonly"])
     subprocess.run(cmd + [image, "python", "/review_score.py"], check=True, timeout=600)
     return json.loads((batch / "native.json").read_text())
 
@@ -44,7 +48,7 @@ def publish(db, review):
             db.execute("UPDATE frames SET published=1 WHERE path=?", (path,))
 
 
-def score(paths, args, image, db):
+def score(paths, args, image, db, model, expected_sha):
     with tempfile.TemporaryDirectory(prefix=".batch-", dir=args.scratch) as tmp:
         batch = Path(tmp)
         batch.chmod(0o777)  # writable by the unprivileged container user
@@ -62,7 +66,9 @@ def score(paths, args, image, db):
                 print(f"Retrying {path} next scan: {exc}", flush=True)
         if not frames:
             return
-        run = run_model(image, batch)
+        run = run_model(image, batch, model)
+        if expected_sha is not None and run["model_sha256"] != expected_sha:
+            raise RuntimeError(f"Expected model {expected_sha}, worker used {run['model_sha256']}")
         for key, (path, digest) in frames.items():
             if key not in run["results"]:
                 print(f"Retrying unscored frame {path}", flush=True)
@@ -100,13 +106,25 @@ def main():
         parser.add_argument("--" + key, required=True, type=lambda s: Path(s).resolve())
     parser.add_argument("--since", required=True, help="First local capture timestamp, YYYYMMDD_HHMMSS")
     parser.add_argument("--native", default="simpleclouddetect:native384-amd64")
+    parser.add_argument("--model", type=Path, help="External ONNX file (default: model bundled in the image)")
     args = parser.parse_args()
     for name in (".outbox", "Pending", "Details"):
         (args.review / name).mkdir(parents=True, exist_ok=True)
     args.scratch.mkdir(parents=True, exist_ok=True)
 
-    with (args.review / ".lock").open("a") as lock, sqlite3.connect(args.review / "scores.sqlite3") as db:
+    with ExitStack() as stack:
+        lock = stack.enter_context((args.review / ".lock").open("a"))
         fcntl.flock(lock, fcntl.LOCK_EX)
+        db = stack.enter_context(closing(sqlite3.connect(args.review / "scores.sqlite3")))
+        model = expected_sha = None
+        if args.model is not None:
+            # Keep all batches on one version even if a new model is published mid-run.
+            tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix=".model-", dir=args.scratch))
+            model = Path(tmp) / "sky.onnx"
+            shutil.copyfile(args.model, model)
+            model.chmod(0o444)
+            expected_sha = hashlib.sha256(model.read_bytes()).hexdigest()
+            print(f"Review model: {args.model} sha256={expected_sha}", flush=True)
         db.execute("CREATE TABLE IF NOT EXISTS frames(path TEXT PRIMARY KEY, predictions TEXT, png TEXT, published INTEGER)")
         db.execute("CREATE INDEX IF NOT EXISTS unpublished ON frames(published) WHERE published=0")
         db.execute("CREATE TABLE IF NOT EXISTS scanned(hour TEXT PRIMARY KEY, mtime INTEGER)")
@@ -136,7 +154,7 @@ def main():
                     ["docker", "image", "inspect", "--format", "{{.Id}}", args.native], text=True
                 ).strip()
             for start in range(0, len(pending), BATCH):
-                score(pending[start:start+BATCH], args, image, db)
+                score(pending[start:start+BATCH], args, image, db, model, expected_sha)
             missing = [p for p in pending if not db.execute(
                 "SELECT 1 FROM frames WHERE path=?", (str(p.relative_to(args.archive)),)
             ).fetchone()]

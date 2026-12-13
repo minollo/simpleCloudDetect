@@ -14,7 +14,12 @@ Run `review_archive.py` periodically on a Unix host with Python 3 and Docker. It
 python3 native384/review_archive.py \
   --archive /path/to/allsky/images --since 20261211_140000 \
   --scratch /path/to/docker-shared-scratch --review /path/to/review \
-  --native simpleclouddetect:native384-left72-20261212-5x-amd64
+  --native simpleclouddetect:plus-20261213-amd64 \
+  --model /path/to/review/model/sky.onnx
 ```
 
-Keep `scores.sqlite3` with the review folder. It records every successful score, including historical comparisons. Switching the image applies the new model to unprocessed frames. Failed frames remain eligible for retry.
+After retraining, copy the validated ONNX file to `model/sky.onnx.new` in the review folder, then rename it to `model/sky.onnx`. The next run picks it up without a container rebuild. Keep the same input format and class order as the image.
+
+Each run snapshots the external model in the scratch directory, mounts it read-only in every batch and checks the worker's SHA-256 before saving scores. A missing file or mismatched hash stops the run. Omitting `--model` selects the bundled model.
+
+Keep `scores.sqlite3` with the review folder. It records every successful score, including historical comparisons. A model change applies only to unprocessed frames. Failed frames remain eligible for retry.
