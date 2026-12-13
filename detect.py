@@ -26,6 +26,7 @@ logging.basicConfig(
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+DEFAULT_MODEL_PATH = 'native384/sky.onnx'
 
 @dataclass
 class Config:
@@ -72,7 +73,7 @@ class Config:
         
         return cls(
             image_url=os.environ['IMAGE_URL'],
-            model_path=os.getenv('MODEL_PATH', 'native384/sky.onnx'),
+            model_path=os.getenv('MODEL_PATH', DEFAULT_MODEL_PATH),
             label_path=os.getenv('LABEL_PATH', 'native384/classes.txt'),
             broker=broker or None,
             port=int(os.getenv('MQTT_PORT') or '1883'),
@@ -229,11 +230,15 @@ class CloudDetector:
     """Main class for cloud detection operations"""
     def __init__(self, config: Config, mqtt_client=None):
         self.config = config
-        self.model = self._load_model()
+        model_path = Path(config.model_path).absolute()
+        source = "bundled" if model_path == Path(DEFAULT_MODEL_PATH).absolute() else "external"
+        logger.info("Loading %s ONNX model from %s", source, model_path)
+        self.model, digest = self._load_model(model_path)
         self.class_names = self._load_class_names()
         output_classes = self.model.get_outputs()[0].shape[-1]
         if len(self.class_names) != output_classes:
             raise ValueError(f"Model has {output_classes} outputs but labels file has {len(self.class_names)} entries")
+        logger.info("Loaded ONNX model source=%s path=%s sha256=%s", source, model_path, digest)
         self.session = requests.Session()  # Reuse HTTP connections
         # ha_discovery must exist before _setup_mqtt() because the on_connect
         # callback fires from the network thread and reads it.
@@ -245,14 +250,22 @@ class CloudDetector:
             self.ha_discovery = HADiscoveryManager(self.config, self.mqtt_client)
             self.ha_discovery.publish_discovery_configs()
         
-    def _load_model(self):
-        """Load the five-class CPU inference session"""
+    def _load_model(self, path: Path):
+        """Load the CPU session and identify the model file used at startup."""
         try:
             options = ort.SessionOptions()
             options.intra_op_num_threads = 2
-            return ort.InferenceSession(self.config.model_path, options, providers=["CPUExecutionProvider"])
+            with path.open("rb") as model_file:
+                before = os.fstat(model_file.fileno())
+                digest = hashlib.file_digest(model_file, "sha256").hexdigest()
+                session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+                # An external model may be replaced while ONNX Runtime opens it by path.
+                after = path.stat()
+                if not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns:
+                    raise RuntimeError("Model changed during startup. Restart to load the new file.")
+            return session, digest
         except Exception as e:
-            logger.error(f"Failed to load model from {self.config.model_path}: {e}")
+            logger.error("Failed to load ONNX model from %s: %s", path, e)
             raise
 
     def _load_class_names(self):

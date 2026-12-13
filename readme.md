@@ -4,6 +4,8 @@ This branch runs a five-class ONNX model on CPU. The Amber training and inferenc
 
 The Linux test image bundles the model and labels. Use a separate config directory for side-by-side testing. For bridge networking, publish a different host port such as `11112:11111`. The original Keras model and labels mounts are unnecessary. The upstream instructions below describe the original release.
 
+To update weights independently, mount `./model:/models:ro` and set `MODEL_PATH=/models/sky.onnx`. Replace the file on the host and restart the service. Look for `Loaded ONNX model` in the startup logs to check the source, path and SHA-256 against `sha256sum ./model/sky.onnx`. The default model path logs as `bundled` and a custom path logs as `external`.
+
 Use original camera JPEGs or training PNGs generated from the original frames with this version of `native384/preprocess.py`. A previously centered 384 × 384 PNG lacks the left-side pixels needed for the shifted crop.
 
 To train from a December-style manifest using Python 3.11:

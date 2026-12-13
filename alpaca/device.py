@@ -82,9 +82,7 @@ class AlpacaSafetyMonitor:
         self.mqtt_client = self._setup_mqtt()
 
         # Pre-load cloud detector at startup
-        logger.info("Pre-loading ML model...")
         self.cloud_detector = CloudDetector(self.detect_config, mqtt_client=self.mqtt_client)
-        logger.info("ML model loaded successfully")
         
         # Setup HA Discovery if enabled
         if self.mqtt_client and self.detect_config.mqtt_discovery_mode == 'homeassistant':
