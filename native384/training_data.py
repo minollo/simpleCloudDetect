@@ -7,6 +7,8 @@ from typing import NamedTuple
 CLASSES = [line.split(maxsplit=1)[1] for line in
            Path(__file__).with_name("classes.txt").read_text().splitlines()]
 MANUAL_WEIGHT = 5.0
+# The saved float32 Chromium scores saturate one representable step below 1.
+CHROMIUM_MIN_PROBABILITY = 1.0 - 2**-24
 
 
 class TrainingSample(NamedTuple):
@@ -18,10 +20,16 @@ class TrainingSample(NamedTuple):
 
 def training_rows(dataset):
     """Retain the original three-column interface for dataset inspection scripts."""
-    return [(s.path, s.target, s.date) for s in training_samples(dataset)]
+    return [(s.path, s.target, s.date) for s in folder_samples(dataset)]
 
 
 def training_samples(dataset):
+    """Filter the original scores before normalization and the train/validation split."""
+    return [s for s in folder_samples(dataset)
+            if s.weight == MANUAL_WEIGHT or max(s.target) >= CHROMIUM_MIN_PROBABILITY]
+
+
+def folder_samples(dataset):
     with (dataset / "manifest.csv").open(newline="") as stream:
         original = list(csv.DictReader(stream))
     by_name = {Path(row["training_path"]).name: row for row in original}
