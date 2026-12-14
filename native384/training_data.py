@@ -4,6 +4,14 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
+import numpy as np
+from PIL import Image
+
+if __package__:
+    from .preprocess import prepare_frame
+else:
+    from preprocess import prepare_frame
+
 CLASSES = [line.split(maxsplit=1)[1] for line in
            Path(__file__).with_name("classes.txt").read_text().splitlines()]
 MANUAL_WEIGHT = 5.0
@@ -16,6 +24,13 @@ class TrainingSample(NamedTuple):
     target: list[float]
     date: str
     weight: float
+
+
+def read_frame(path):
+    with Image.open(path) as image:
+        if image.mode == "RGB" and image.size == (384, 384):
+            return np.array(image)
+        return np.array(prepare_frame(image))
 
 
 def training_rows(dataset):
@@ -43,8 +58,6 @@ def folder_samples(dataset):
                 continue
             # Queue filenames retain the original camera identifier before the scores.
             key = path.stem.split("__", 1)[0]
-            if key in samples:
-                raise ValueError(f"Duplicate frame {key}: {samples[key][0]} and {path}")
             row = by_name.get(key + ".png")
             if row and path.relative_to(dataset).as_posix() == row["training_path"]:
                 weight = 1.0
@@ -55,6 +68,16 @@ def folder_samples(dataset):
             # Preserve the original observing-date split for relabelled frames.
             match = re.search(r"_(\d{8})_\d{6}$", key)
             date = row["relative_path"][:8] if row else (match[1] if match else "")
+            if key in samples:
+                previous = samples[key]
+                if previous.path.parent != path.parent or not np.array_equal(
+                    read_frame(previous.path), read_frame(path)
+                ):
+                    raise ValueError(f"Duplicate frame {key}: {previous.path} and {path}")
+                # A reviewed crop and its camera original are one training example.
+                # Prefer a human label, then the prepared PNG for equal weights.
+                if (previous.weight, previous.path.suffix.lower() == ".png") >= (weight, path.suffix.lower() == ".png"):
+                    continue
             samples[key] = TrainingSample(path, target, date, weight)
 
     # Keep the original seeded training order for an unedited dataset.

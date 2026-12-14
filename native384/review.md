@@ -6,6 +6,8 @@ Move each PNG into the folder for the class you see. Keep its filename. Set asid
 
 The trainer reads Clear, Wisps, Mostly Cloudy, Overcast and Rain. You can also move existing examples between folders, remove examples, or add a camera JPEG directly to a class. New and moved files use the folder's label at the next training run. Each receives five times the training weight of an untouched original PNG. Only original PNGs with a raw Chromium probability of at least 0.9999999403953552 enter training and validation. This is the highest score in the December export, one float32 step below 100%. The filter runs before probability normalization and preserves all original files. Human labels bypass this cutoff. The trainer selects epochs using unweighted validation loss on held-out dates.
 
+If both a camera JPEG and its reviewed PNG are in the same class, the trainer counts them once when the preprocessed pixels match. It keeps both files on disk. Different classes or different pixels for the same frame stop training so you can resolve the conflict.
+
 ## Collecting new frames
 
 Run `review_archive.py` periodically on a Unix host with Python 3 and Docker. It scans the archive beginning at the local capture time supplied by `--since` and catches up after downtime. Only the native image runs. The host accesses the archive and review folder. Docker needs access to the worker script and scratch directory.

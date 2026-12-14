@@ -5,13 +5,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 import torch
 from torch import nn
 from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
 
-from preprocess import prepare_frame
-from training_data import CLASSES, MANUAL_WEIGHT, training_samples
+from training_data import CLASSES, MANUAL_WEIGHT, read_frame, training_samples
 
 SEED = 384
 
@@ -39,13 +37,6 @@ class Encoder(nn.Module):
 
     def forward(self, rgb):
         return self.late(*self.early(rgb))
-
-
-def read_frame(path):
-    with Image.open(path) as image:
-        if image.mode == "RGB" and image.size == (384, 384):
-            return np.array(image)
-        return np.array(prepare_frame(image))
 
 
 def training_loss(logits, targets, weights):

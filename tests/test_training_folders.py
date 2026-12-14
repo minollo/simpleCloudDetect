@@ -2,8 +2,29 @@ import csv
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
+from native384.preprocess import prepare_frame
 from native384.training_data import CLASSES, folder_samples, training_rows, training_samples
+
+
+def test_manual_jpeg_and_reviewed_crop_count_once(tmp_path):
+    for label in CLASSES:
+        (tmp_path / label).mkdir()
+    (tmp_path / "manifest.csv").write_text("training_path,relative_path\n")
+    original = tmp_path / "Rain" / "image_ccd1_20261213_221815.jpg"
+    crop = original.with_name(original.stem + "__native-Mostly Cloudy-57.96%.png")
+    Image.linear_gradient("L").resize((800, 450)).convert("RGB").save(original)
+    with Image.open(original) as image:
+        prepared = prepare_frame(image)
+    prepared.save(crop)
+    sample, = training_samples(tmp_path)
+    assert sample.path == crop and sample.weight == 5.0
+    assert sample.target == [0, 0, 0, 0, 1]
+    prepared.putpixel((0, 0), (255, 0, 0))
+    prepared.save(crop)
+    with pytest.raises(ValueError, match="Duplicate frame"):
+        training_samples(tmp_path)
 
 
 def test_folder_edits_override_teacher_and_preserve_holdout(tmp_path):
