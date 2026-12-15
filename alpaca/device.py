@@ -71,6 +71,7 @@ class AlpacaSafetyMonitor:
         
         # OPTIMIZATION: Store raw bytes instead of base64 string
         self.latest_image_bytes: Optional[bytes] = None
+        self.latest_class_scores: Dict[str, float] = {}
         
         self.detection_lock = threading.Lock()
         self.detection_thread: Optional[threading.Thread] = None
@@ -308,6 +309,8 @@ class AlpacaSafetyMonitor:
                 self._update_cached_safety(result)
                 # Hash is only needed for the stale check; keep it out of API and MQTT output
                 result.pop('image_hash', None)
+                # Dashboard only. Keep the external API and MQTT payloads unchanged.
+                self.latest_class_scores = result.pop('class_scores', {})
                 self.latest_detection = result
                 self.latest_image_bytes = image_bytes
                 

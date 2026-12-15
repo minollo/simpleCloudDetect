@@ -119,6 +119,7 @@ def setup_device(device_number: int):
         det = monitor.latest_detection
         current_condition = det.get('class_name', 'Unknown')
         current_confidence = round(det.get('confidence_score', 0.0), 1)
+        class_scores = monitor.latest_class_scores
         detection_time = round(det.get('Detection Time (Seconds)', 0.0), 2)
         timestamp = det.get('timestamp')
     
@@ -285,6 +286,7 @@ def setup_device(device_number: int):
         max_image_age=monitor.alpaca_config.max_image_age_sec,
         current_condition=current_condition,
         current_confidence=current_confidence,
+        class_scores=class_scores,
         detection_time=detection_time,
         last_update=last_update,
         container_uptime=container_uptime,

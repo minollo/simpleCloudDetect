@@ -226,6 +226,12 @@ class HADiscoveryManager:
         logger.info(f"Published HA states: {result['class_name']}, {result['confidence_score']}%, {result['Detection Time (Seconds)']}s")
 
 
+def _class_label(line: str) -> str:
+    """Strip the optional class index but preserve multi-word names."""
+    parts = line.strip().split(maxsplit=1)
+    return parts[1] if len(parts) == 2 and parts[0].isdigit() else line.strip()
+
+
 class CloudDetector:
     """Main class for cloud detection operations"""
     def __init__(self, config: Config, mqtt_client=None):
@@ -361,7 +367,7 @@ class CloudDetector:
         """Perform cloud detection on an image
         
         Args:
-            return_image: If True, include the raw PIL Image in the result under 'image' key
+            return_image: Include the dashboard image and per-class percentages.
         """
         start_time = time.time()
         
@@ -371,33 +377,23 @@ class CloudDetector:
             preprocessed_image = self._preprocess_image(image)
             
             # Make prediction
-            prediction = self.model.run(["probabilities"], {"rgb": preprocessed_image})[0]
-            index = np.argmax(prediction)
-            
-            # FIX: Robust label parsing - handles "0 Clear" -> "Clear" format
-            if index < len(self.class_names):
-                raw_label = self.class_names[index].strip()
-                # Check if label starts with digit followed by space (e.g., "0 Clear")
-                if " " in raw_label and raw_label.split(" ", 1)[0].isdigit():
-                    class_name = raw_label.split(" ", 1)[1]
-                else:
-                    class_name = raw_label
-            else:
-                class_name = "Unknown"
-            
-            confidence_score = float(prediction[0][index])
+            probabilities = self.model.run(["probabilities"], {"rgb": preprocessed_image})[0][0]
+            index = np.argmax(probabilities)
+            labels = [_class_label(line) for line in self.class_names]
+            percentages = [round(float(p) * 100, 2) for p in probabilities]
             
             elapsed_time = time.time() - start_time
             
             result = {
-                "class_name": class_name,
-                "confidence_score": round(confidence_score * 100, 2),
+                "class_name": labels[index],
+                "confidence_score": percentages[index],
                 "Detection Time (Seconds)": round(elapsed_time, 2),
                 "image_hash": image_hash
             }
             
             # Optionally include the raw image before cleanup
             if return_image:
+                result['class_scores'] = dict(zip(labels, percentages))
                 result['image'] = image.copy()  # Return a copy since we'll delete the original
             
             # FIX: Force garbage collection to prevent memory fragmentation on Pi
